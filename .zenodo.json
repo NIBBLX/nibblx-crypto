@@ -1,0 +1,21 @@
+{
+  "title": "NIBBLX Cryptographic Suite (NIBBLX-512 & nibblx-pq)",
+  "description": "Zero-dependency, #![no_std] pure Rust cryptographic suite combining NIBBLX-512 and nibblx-pq (ML-KEM-1024), audited with Clippy -D warnings, Miri strict provenance, llvm-objdump constant-time checks, and dudect.",
+  "creators": [
+    {
+      "name": "Patra, Akash",
+      "orcid": "0009-0002-6774-7734",
+      "affiliation": "NIBBLX"
+    }
+  ],
+  "version": "0.1.2",
+  "keywords": [
+    "cryptography",
+    "post-quantum-cryptography",
+    "ml-kem-1024",
+    "rust",
+    "no-std",
+    "aead"
+  ],
+  "license": "MIT"
+}
