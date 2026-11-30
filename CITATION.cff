@@ -1,20 +1,14 @@
 cff-version: 1.2.0
-title: "NIBBLX Cryptographic Suite (NIBBLX-512 & nibblx-pq)"
-message: "If you use this software in your research or systems, please cite it using the metadata from this file."
-type: software
-version: "0.1.0"
-date-released: "2026-11-30"
-abstract: "Zero-dependency, #![no_std] pure Rust cryptographic suite combining NIBBLX-512 and nibblx-pq (ML-KEM-1024), audited with Clippy -D warnings, Miri strict provenance, llvm-objdump constant-time checks, and dudect."
+message: "If you use this software, please cite it as below."
 authors:
-  - family-names: "Patra"
-    given-names: "Akash"
-    orcid: "https://orcid.org/0009-0002-6774-7734"
-repository-code: "https://github.com/NIBBLX/nibblx-crypto"
+- family-names: "YOUR_NAME_HERE"
+  given-names: "YOUR_NAME_HERE"
+  orcid: "https://orcid.org/0000-0000-0000-0000"
+- family-names: "Lisa"
+  given-names: "Mona"
+  orcid: "https://orcid.org/0000-0000-0000-0000"
+title: "nibblx-crypto"
+version: 1.0.0
+doi: 10.5281/zenodo.1234
+date-released: 2026-11-30
 url: "https://github.com/NIBBLX/nibblx-crypto"
-keywords:
-  - cryptography
-  - post-quantum-cryptography
-  - ml-kem-1024
-  - rust
-  - no-std
-  - aead
