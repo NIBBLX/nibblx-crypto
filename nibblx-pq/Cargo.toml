@@ -1,0 +1,26 @@
+[package]
+name = "nibblx-pq"
+version = "0.1.0"
+edition = "2021"
+authors = ["Akash Patra <apsdrop>"]
+description = "Zero-dependency #![no_std] Post-Quantum Network & Key-Exchange Layer (FIPS 203 ML-KEM-1024 + mmCipher multi-recipient batching + 1-RTT/2-RTT PSK/Ephemeral handshake) for NIBBLX-512 v4.0.1"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "nibblx_pq"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[features]
+default = []
+std = ["nibblx512/std"]
+audit = []
+
+[dependencies]
+nibblx512 = { path = "../nibblx512", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "abort"
+strip = false

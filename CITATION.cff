@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+title: "NIBBLX Cryptographic Suite (NIBBLX-512 & nibblx-pq)"
+message: "If you use this cryptographic suite, specification, or verification harness in your research or software, please cite it using these metadata."
+type: software
+authors:
+  - given-names: "Akash"
+    family-names: "Patra"
+    affiliation: "NIBBLX"
+    orcid: "https://orcid.org/0009-0002-6774-7734"
+repository-code: "https://github.com/NIBBLX/nibblx-crypto"
+url: "https://nibblx.com"
+abstract: "Zero-dependency, #![no_std] post-quantum cryptography and high-speed 512-bit ARX-Chi sponge AEAD suite in pure Rust, implementing FIPS 203 ML-KEM-1024, mmCipher multi-recipient batching, 1-RTT/2-RTT authenticated handshakes, and NIBBLX-512 SIV."
+keywords:
+  - post-quantum-cryptography
+  - ml-kem-1024
+  - fips-203
+  - aead
+  - sponge-construction
+  - no-std
+  - rust
+license:
+  - MIT
+  - Apache-2.0
+version: "v4.0.1-r3 / nibblx-pq-v0.1.0"
+date-released: "2026-11-30"

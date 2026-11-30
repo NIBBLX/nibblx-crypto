@@ -1,0 +1,23 @@
+[package]
+name = "nibblx512-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Isolated standalone workspace so parent `cargo clippy` and `cargo test` are unaffected
+[workspace]
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libfuzzer-sys = "0.4"
+nibblx512 = { path = "..", features = ["std"] }
+
+[[bin]]
+name = "ffi_hostile"
+path = "fuzz_targets/ffi_hostile.rs"
+test = false
+doc = false
+bench = false

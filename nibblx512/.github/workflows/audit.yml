@@ -1,0 +1,46 @@
+name: NIBBLX-512 v4.0.0 Sovereign Audit CI
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ "v*" ]
+  pull_request:
+
+jobs:
+  audit-suite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust Stable + Nightly + Miri + aarch64 target
+        run: |
+          rustup update stable
+          rustup toolchain install nightly --component miri
+          rustup target add aarch64-unknown-linux-gnu
+          sudo apt-get update && sudo apt-get install -y clang llvm
+
+      - name: Clippy (-D warnings) & #![no_std] check
+        run: |
+          cargo clippy --all-targets --all-features --release -- -D warnings
+          cargo check --no-default-features --lib
+
+      - name: Release Unit, KAT, SIV, DoS & FFI Tests
+        run: cargo test --release --all-features
+
+      - name: Miri Strict-Provenance Audit
+        run: MIRIFLAGS="-Zmiri-strict-provenance" cargo +nightly miri test --all-features
+
+      - name: C11 FFI ASan + UBSan + Alignment Audit
+        run: |
+          cargo rustc --release --features std --crate-type=staticlib --lib
+          clang -O2 -g -Wall -Wextra -fsanitize=address,undefined,alignment \
+            -fno-omit-frame-pointer -Iinclude audit/ffi/test_ffi_asan.c \
+            target/release/libnibblx512.a -lpthread -ldl -lm -o /tmp/test_ffi_v4_asan
+          /tmp/test_ffi_v4_asan
+
+      - name: Cross-Arch 0-Branch & 0-Call Disassembly Gate (6 symbols/arch)
+        run: |
+          CARGO_PROFILE_RELEASE_LTO=off cargo build --release --features audit --lib
+          python3 audit/disasm/check_zero_branches.py x86_64 target/release/libnibblx512.rlib
+          CARGO_PROFILE_RELEASE_LTO=off cargo build --release --features audit --target aarch64-unknown-linux-gnu --lib
+          python3 audit/disasm/check_zero_branches.py aarch64 target/aarch64-unknown-linux-gnu/release/libnibblx512.rlib
