@@ -26,7 +26,7 @@ Built for bare-metal operating systems, embedded hardware (`x86_64` & `aarch64`)
 | **NIBBLX-512 AEAD (256-bit Key)** | $2^{256}$ | $2^{128}$ (Grover Q1) | Nonce-misuse resistant SIV construction |
 | **Transcript Hash ($H_{\text{tr}}$)** | $2^{128}$ (Birthday) | $2^{85.3}$ (BHT) / $2^{128}$ (CNS) | 256-bit sponge output & capacity |
 | **Decryption Failure Rate (DFR)** | $\le 2^{-174.8}$ | $\le 2^{-174.8}$ | $\le 2^{-168.80}$ at $M=64$; $\le 2^{-164.80}$ at $M=1024$ |
-| **Multi-Recipient Amortization** | Up to **8.62x** less data | — | Shared $\rho_{\text{grp}}$ + $H_{\text{c2\_all}}$ group commitment |
+| **Multi-Recipient Amortization** | Up to **8.62x** less data | — | Shared $\rho_{\text{grp}}$ + $`H_{\text{c2\_all}}`$ group commitment |
 
 ---
 
