@@ -6,14 +6,17 @@ Verifies ALL 6 exported permutation symbols per architecture (Scalar + SIMD for 
   - >= MIN_INSNS (500) instructions per symbol (anti-wrapper gate)
 
 Usage:
-  python3 audit/disasm/check_zero_branches.py x86_64 target/release/libnibblx512.rlib
-  python3 audit/disasm/check_zero_branches.py aarch64 target/aarch64-unknown-linux-gnu/release/libnibblx512.rlib
+  python3 audit/disasm/check_zero_branches.py x86_64 <path-to-libnibblx512.rlib>
+  python3 audit/disasm/check_zero_branches.py aarch64 <path-to-aarch64-libnibblx512.rlib>
 """
 
+import glob
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 MIN_INSNS = 500
 
@@ -55,14 +58,43 @@ def find_objdump(arch: str):
 
 
 def disassemble(tool: str, arch: str, binary: str) -> str:
-    cmd = [tool, "-d"]
+    if not os.path.exists(binary):
+        sys.exit(f"ERROR: Binary not found: {binary}")
+    base_cmd = [tool, "-d"]
     if arch == "x86_64":
         if "llvm-objdump" in tool:
-            cmd += ["--x86-asm-syntax=intel"]
+            base_cmd += ["--x86-asm-syntax=intel"]
         else:
-            cmd += ["-M", "intel"]
-    cmd.append(binary)
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            base_cmd += ["-M", "intel"]
+
+    if binary.endswith(".rlib"):
+        ar_tool = shutil.which("ar") or shutil.which("llvm-ar")
+        if not ar_tool:
+            sys.exit("ERROR: Neither ar nor llvm-ar found in PATH to extract .rlib members.")
+        abs_binary = os.path.abspath(binary)
+        with tempfile.TemporaryDirectory(prefix="nibblx512_disasm_") as tmpdir:
+            ar_proc = subprocess.run(
+                [ar_tool, "x", abs_binary],
+                cwd=tmpdir,
+                capture_output=True,
+                text=True,
+            )
+            if ar_proc.returncode != 0:
+                sys.stderr.write(ar_proc.stderr)
+                sys.exit(f"ERROR: {ar_tool} x failed with exit status {ar_proc.returncode}")
+            objs = sorted(glob.glob(os.path.join(tmpdir, "*.o")))
+            if not objs:
+                sys.exit(f"ERROR: No *.o object files extracted from {binary}")
+            proc = subprocess.run(base_cmd + objs, capture_output=True, text=True)
+            if proc.returncode != 0:
+                sys.stderr.write(proc.stderr)
+                sys.exit(f"ERROR: {tool} exited with status {proc.returncode}")
+            return proc.stdout
+
+    proc = subprocess.run(base_cmd + [binary], capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr)
+        sys.exit(f"ERROR: {tool} exited with status {proc.returncode}")
     return proc.stdout
 
 

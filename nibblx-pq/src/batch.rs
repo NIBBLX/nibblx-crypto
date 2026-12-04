@@ -24,6 +24,8 @@ use crate::PqError;
 pub const BATCH_EK_LEN: usize = 384 * K; // 1,536 bytes (matrix seed rho_grp is shared)
 pub const BATCH_C1_LEN: usize = 352 * K; // 1,408 bytes (sent ONCE for all M recipients)
 pub const BATCH_C2_LEN: usize = 160; // 160 bytes per recipient
+/// Hard upper bound on recipients per batch (prevents `8 + recipient_idx` wraparound and DoS).
+pub const MAX_BATCH_RECIPIENTS: usize = 65_536;
 
 /// Per-recipient public key (`1,536 B`) under a shared group matrix seed $\rho_{\text{grp}}$.
 #[derive(Clone, PartialEq, Eq)]
@@ -136,12 +138,13 @@ fn compute_recipient_c2(
     m: &[u8; 32],
     coin: &[u8; 32],
     recipient_idx: u32,
-) -> [u8; BATCH_C2_LEN] {
+) -> Result<[u8; BATCH_C2_LEN], PqError> {
+    let prf_idx = recipient_idx.checked_add(8).ok_or(PqError::InvalidParameter)?;
     let mut t_hat = [[0i16; N]; K];
     for i in 0..K {
         t_hat[i] = decode_poly12(&ek_bytes[384 * i..384 * (i + 1)]);
     }
-    let mut e2 = prf_cbd2_u32(coin, 8 + recipient_idx);
+    let mut e2 = prf_cbd2_u32(coin, prf_idx);
     let mut mu = decode_msg_poly(m);
     let mut v = ntt_dot_inv(&t_hat, y_hat);
     poly_add_assign(&mut v, &e2);
@@ -153,7 +156,7 @@ fn compute_recipient_c2(
     zeroize_poly(&mut e2);
     zeroize_poly(&mut mu);
     zeroize_poly(&mut v);
-    c2
+    Ok(c2)
 }
 
 /// Zero-allocation multi-recipient broadcast encapsulation (`1,408 + 160 * M` bytes).
@@ -166,11 +169,21 @@ pub fn batch_encaps_deterministic(
     m: &[u8; 32],
     c2_out: &mut [[u8; BATCH_C2_LEN]],
 ) -> Result<(SharedSecret, [u8; BATCH_C1_LEN]), PqError> {
-    if recipients.is_empty() || recipients.len() != c2_out.len() {
+    if recipients.is_empty()
+        || recipients.len() > MAX_BATCH_RECIPIENTS
+        || recipients.len() != c2_out.len()
+    {
         return Err(PqError::InvalidParameter);
     }
     for ek in recipients {
         validate_t_hat_bytes(ek.as_bytes())?;
+    }
+    for i in 0..recipients.len() {
+        for j in (i + 1)..recipients.len() {
+            if recipients[i] == recipients[j] {
+                return Err(PqError::InvalidParameter);
+            }
+        }
     }
 
     let h_grp = compute_group_digest(rho_grp, recipients);
@@ -183,7 +196,7 @@ pub fn batch_encaps_deterministic(
 
     let (c1, mut y_hat) = compute_shared_c1(rho_grp, &coin);
     for (idx, ek) in recipients.iter().enumerate() {
-        c2_out[idx] = compute_recipient_c2(ek.as_bytes(), &y_hat, m, &coin, idx as u32);
+        c2_out[idx] = compute_recipient_c2(ek.as_bytes(), &y_hat, m, &coin, idx as u32)?;
     }
 
     zeroize_polyvec(&mut y_hat);
@@ -214,19 +227,34 @@ fn compute_c2_all_digest(c2_all: &[[u8; BATCH_C2_LEN]]) -> [u8; 32] {
 /// (blocks group key-mismatch / partitioning attacks).
 pub fn batch_decaps(
     dk: &BatchDecapsKey,
-    h_grp: &[u8; 32],
+    recipients: &[BatchEncapsKey],
     recipient_idx: u32,
     c1: &[u8; BATCH_C1_LEN],
     c2_all: &[[u8; BATCH_C2_LEN]],
 ) -> Result<SharedSecret, PqError> {
     let idx = recipient_idx as usize;
-    if idx >= c2_all.len() {
+    if recipients.is_empty()
+        || recipients.len() > MAX_BATCH_RECIPIENTS
+        || recipients.len() != c2_all.len()
+        || idx >= recipients.len()
+    {
         return Err(PqError::InvalidParameter);
     }
+    for i in 0..recipients.len() {
+        for j in (i + 1)..recipients.len() {
+            if recipients[i] == recipients[j] {
+                return Err(PqError::InvalidParameter);
+            }
+        }
+    }
+    if !ct_ops::ct_eq_slice(&dk.ek, recipients[idx].as_bytes()) {
+        return Err(PqError::InvalidPublicKey);
+    }
+    let h_grp = compute_group_digest(&dk.rho_grp, recipients);
     let c2_i = &c2_all[idx];
 
     let mut m_p = kpke_decrypt_raw(&dk.dk_pke, c1, c2_i);
-    let mut kr = sha3_512(&[&m_p, h_grp]);
+    let mut kr = sha3_512(&[&m_p, &h_grp]);
     let mut k_p = [0u8; 32];
     let mut coin_p = [0u8; 32];
     k_p.copy_from_slice(&kr[..32]);
@@ -234,7 +262,7 @@ pub fn batch_decaps(
     ct_ops::secure_zeroize_bytes(&mut kr);
 
     let (c1_p, mut y_hat_p) = compute_shared_c1(&dk.rho_grp, &coin_p);
-    let c2_p = compute_recipient_c2(&dk.ek, &y_hat_p, &m_p, &coin_p, recipient_idx);
+    let c2_p = compute_recipient_c2(&dk.ek, &y_hat_p, &m_p, &coin_p, recipient_idx)?;
     zeroize_polyvec(&mut y_hat_p);
 
     let ok_c1 = ct_ops::ct_eq_slice(&c1_p, c1) as u8;
@@ -245,10 +273,10 @@ pub fn batch_decaps(
     let h_c2_all = compute_c2_all_digest(c2_all);
 
     let mut ss_ok = [0u8; 32];
-    shake256_into(&[&k_p, &h_c1, &h_c2_all, h_grp], &mut ss_ok);
+    shake256_into(&[&k_p, &h_c1, &h_c2_all, &h_grp], &mut ss_ok);
 
     let mut ss_rej = [0u8; 32];
-    shake256_into(&[&dk.z, &h_c1, &h_c2_all, h_grp], &mut ss_rej);
+    shake256_into(&[&dk.z, &h_c1, &h_c2_all, &h_grp], &mut ss_rej);
 
     let ss = ct_select_32(is_valid, &ss_ok, &ss_rej);
 

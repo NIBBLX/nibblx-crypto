@@ -99,6 +99,7 @@ impl<const RATE: usize, const DS: u8> KeccakSponge<RATE, DS> {
     }
 
     pub fn absorb(&mut self, mut input: &[u8]) {
+        assert!(!self.squeezed, "KeccakSponge::absorb called after squeeze");
         while !input.is_empty() {
             let take = (RATE - self.pos).min(input.len());
             for i in 0..take {

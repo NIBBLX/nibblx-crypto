@@ -76,9 +76,13 @@ impl<'k> RootFinalizer<'k> {
         chunk_byte_len: usize,
     ) -> Result<(), MorphicError> {
         let tag_bytes = chunk_tag.as_bytes();
-        if tag_bytes.len() != RATE_BYTES || self.chunk_count >= MAX_CHUNKS {
+        if tag_bytes.len() != RATE_BYTES || self.chunk_count >= MAX_CHUNKS - 1 {
             return Err(MorphicError::InvalidParameter);
         }
+        let new_total_bytes = self
+            .total_bytes
+            .checked_add(chunk_byte_len as u64)
+            .ok_or(MorphicError::InvalidParameter)?;
 
         if self.pending_len == RATE_BYTES {
             for i in 0..4 {
@@ -91,7 +95,7 @@ impl<'k> RootFinalizer<'k> {
         self.pending[..RATE_BYTES].copy_from_slice(tag_bytes);
         self.pending_len = RATE_BYTES;
         self.chunk_count += 1;
-        self.total_bytes = self.total_bytes.wrapping_add(chunk_byte_len as u64);
+        self.total_bytes = new_total_bytes;
         Ok(())
     }
 
@@ -551,4 +555,38 @@ pub fn decrypt_in_place(
         return Err(MorphicError::AuthenticationFailed);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_root_finalizer_max_chunks_and_total_bytes_overflow_boundary() {
+        let key = [0x11u8; KEY_LEN];
+        let nonce = [0x22u8; NONCE_LEN];
+        let profile = Profile::EnterpriseSiv256;
+        let ctx = derive_key_commit_ctx(&key, &nonce, profile);
+        let ad_digest = compute_ad_digest(&key, &nonce, &ctx, profile, b"boundary-test");
+        let tag = MorphicTag::Siv256([0xAAu8; 32]);
+
+        // 1. Cap at MAX_CHUNKS - 1 (matches ffi.rs MAX_FFI_BUF_LEN_U64)
+        let mut rf_chunks = RootFinalizer::new(&key, &nonce, &ctx, &ad_digest, profile);
+        rf_chunks.chunk_count = MAX_CHUNKS - 1;
+        assert_eq!(
+            rf_chunks.absorb_chunk_tag(&tag, CHUNK_SIZE),
+            Err(MorphicError::InvalidParameter)
+        );
+        assert_eq!(rf_chunks.chunk_count, MAX_CHUNKS - 1);
+
+        // 2. Checked u64 total_bytes prevents 2^64 wraparound without mutating state
+        let mut rf_bytes = RootFinalizer::new(&key, &nonce, &ctx, &ad_digest, profile);
+        rf_bytes.total_bytes = u64::MAX - 10;
+        assert_eq!(
+            rf_bytes.absorb_chunk_tag(&tag, 16),
+            Err(MorphicError::InvalidParameter)
+        );
+        assert_eq!(rf_bytes.total_bytes, u64::MAX - 10);
+        assert_eq!(rf_bytes.chunk_count, 0);
+    }
 }

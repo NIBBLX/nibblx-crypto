@@ -245,21 +245,20 @@ mod tests {
 
         if cfg!(miri) {
             let recipients = [ek0, ek1];
-            let h_grp = batch::compute_group_digest(&rho_grp, &recipients);
-            let mut c2_list = [[0u8; batch::BATCH_C2_LEN]; 2];
+                        let mut c2_list = [[0u8; batch::BATCH_C2_LEN]; 2];
             let (ss_tx, c1) =
                 batch::batch_encaps_deterministic(&rho_grp, &recipients, &[0x5A; 32], &mut c2_list)
                     .unwrap();
             assert_eq!(c1.len() + 2 * batch::BATCH_C2_LEN, 1728);
             for (idx, dk) in [&dk0, &dk1].iter().enumerate() {
-                let ss_rx = batch::batch_decaps(dk, &h_grp, idx as u32, &c1, &c2_list).unwrap();
+                let ss_rx = batch::batch_decaps(dk, &recipients, idx as u32, &c1, &c2_list).unwrap();
                 assert_eq!(ss_rx.as_bytes(), ss_tx.as_bytes());
             }
             // Group partitioning regression: flip 1 bit in c2[1] -> BOTH recipient 0 and 1 reject ss_tx & disagree
             let mut bad_c2_list = c2_list;
             bad_c2_list[1][7] ^= 0x80;
-            let ss_r0_bad = batch::batch_decaps(&dk0, &h_grp, 0, &c1, &bad_c2_list).unwrap();
-            let ss_r1_bad = batch::batch_decaps(&dk1, &h_grp, 1, &c1, &bad_c2_list).unwrap();
+            let ss_r0_bad = batch::batch_decaps(&dk0, &recipients, 0, &c1, &bad_c2_list).unwrap();
+            let ss_r1_bad = batch::batch_decaps(&dk1, &recipients, 1, &c1, &bad_c2_list).unwrap();
             assert_ne!(ss_r0_bad.as_bytes(), ss_tx.as_bytes());
             assert_ne!(ss_r1_bad.as_bytes(), ss_tx.as_bytes());
             assert_ne!(ss_r0_bad.as_bytes(), ss_r1_bad.as_bytes());
@@ -270,8 +269,7 @@ mod tests {
         let (ek3, dk3) = batch::batch_keygen_deterministic(&rho_grp, &[0x04; 32], &[0x44; 32]);
 
         let recipients = [ek0, ek1, ek2, ek3];
-        let h_grp = batch::compute_group_digest(&rho_grp, &recipients);
-        let mut c2_list = [[0u8; batch::BATCH_C2_LEN]; 4];
+                let mut c2_list = [[0u8; batch::BATCH_C2_LEN]; 4];
         let (ss_tx, c1) =
             batch::batch_encaps_deterministic(&rho_grp, &recipients, &[0x5A; 32], &mut c2_list)
                 .unwrap();
@@ -280,18 +278,37 @@ mod tests {
         assert_eq!(c1.len() + 4 * batch::BATCH_C2_LEN, 2048);
 
         for (idx, dk) in [&dk0, &dk1, &dk2, &dk3].iter().enumerate() {
-            let ss_rx = batch::batch_decaps(dk, &h_grp, idx as u32, &c1, &c2_list).unwrap();
+            let ss_rx = batch::batch_decaps(dk, &recipients, idx as u32, &c1, &c2_list).unwrap();
             assert_eq!(ss_rx.as_bytes(), ss_tx.as_bytes());
         }
 
         // Group partitioning regression: flip 1 bit in c2[1] -> BOTH recipient 0 and 1 fail key agreement cleanly
         let mut bad_c2_list = c2_list;
         bad_c2_list[1][7] ^= 0x80;
-        let ss_r0_bad = batch::batch_decaps(&dk0, &h_grp, 0, &c1, &bad_c2_list).unwrap();
-        let ss_r1_bad = batch::batch_decaps(&dk1, &h_grp, 1, &c1, &bad_c2_list).unwrap();
+        let ss_r0_bad = batch::batch_decaps(&dk0, &recipients, 0, &c1, &bad_c2_list).unwrap();
+        let ss_r1_bad = batch::batch_decaps(&dk1, &recipients, 1, &c1, &bad_c2_list).unwrap();
         assert_ne!(ss_r0_bad.as_bytes(), ss_tx.as_bytes());
         assert_ne!(ss_r1_bad.as_bytes(), ss_tx.as_bytes());
         assert_ne!(ss_r0_bad.as_bytes(), ss_r1_bad.as_bytes());
+
+        // Mismatched dk vs recipients[idx] MUST be rejected immediately
+        assert_eq!(
+            batch::batch_decaps(&dk0, &recipients, 1, &c1, &c2_list).err(),
+            Some(PqError::InvalidPublicKey)
+        );
+
+        // Duplicate recipient keys MUST be rejected in both encaps and decaps
+        let dup_recipients = [recipients[0].clone(), recipients[0].clone()];
+        let mut dup_c2 = [[0u8; batch::BATCH_C2_LEN]; 2];
+        assert_eq!(
+            batch::batch_encaps_deterministic(&rho_grp, &dup_recipients, &[0x5A; 32], &mut dup_c2)
+                .err(),
+            Some(PqError::InvalidParameter)
+        );
+        assert_eq!(
+            batch::batch_decaps(&dk0, &dup_recipients, 0, &c1, &dup_c2).err(),
+            Some(PqError::InvalidParameter)
+        );
     }
 
     #[test]
@@ -447,10 +464,47 @@ mod tests {
         assert_eq!(n_max, handshake::SessionKeys::record_nonce(&c_keys.n_c2s, u64::MAX));
         assert_eq!(send_ctr.next_nonce().err(), Some(PqError::RekeyRequired));
 
+        // 4. 2-step RFC 6479 128-bit sliding anti-replay window (peek_nonce + commit_recv_seq)
         let mut recv_ctr = s_keys.c2s_counter();
-        assert!(recv_ctr.recv_nonce(0).is_ok());
-        assert_eq!(recv_ctr.recv_nonce(0).err(), Some(PqError::PolicyViolation)); // replay blocked
-        assert!(recv_ctr.recv_nonce(u64::MAX).is_ok());
-        assert_eq!(recv_ctr.recv_nonce(u64::MAX).err(), Some(PqError::RekeyRequired));
+        // Edge case 1: seq == 0 must succeed on first packet
+        let n0 = recv_ctr.peek_nonce(0).unwrap();
+        assert_eq!(n0, handshake::SessionKeys::record_nonce(&c_keys.n_c2s, 0));
+        recv_ctr.commit_recv_seq(0).unwrap();
+        // Replay of seq == 0 rejected
+        assert_eq!(recv_ctr.peek_nonce(0).err(), Some(PqError::PolicyViolation));
+
+        // Edge case 2 (DoS regression): attacker sends forged seq = u64::MAX; peek_nonce succeeds
+        // without mutating state, AEAD tag fails -> commit_recv_seq is NOT called -> valid seq = 1 still accepted!
+        assert!(recv_ctr.peek_nonce(u64::MAX).is_ok());
+        assert!(recv_ctr.peek_nonce(1).is_ok());
+        recv_ctr.commit_recv_seq(1).unwrap();
+
+        // Edge case 3: out-of-order datagrams within 128-packet window
+        recv_ctr.commit_recv_seq(5).unwrap();
+        assert!(recv_ctr.peek_nonce(2).is_ok());
+        recv_ctr.commit_recv_seq(2).unwrap();
+        assert_eq!(recv_ctr.peek_nonce(2).err(), Some(PqError::PolicyViolation)); // duplicate blocked
+        assert!(recv_ctr.peek_nonce(3).is_ok());
+        recv_ctr.commit_recv_seq(3).unwrap();
+
+        // Edge case 4: large forward jump diff >= 128 resets bitmap without u128 shift overflow
+        recv_ctr.commit_recv_seq(200).unwrap();
+        assert_eq!(recv_ctr.peek_nonce(72).err(), Some(PqError::PolicyViolation)); // diff = 128 -> outside window
+        assert!(recv_ctr.peek_nonce(73).is_ok()); // diff = 127 -> inside window
+        recv_ctr.commit_recv_seq(73).unwrap();
+
+        // Edge case 5: authenticated u64::MAX exhausts session and requires rekey
+        recv_ctr.commit_recv_seq(u64::MAX).unwrap();
+        assert_eq!(recv_ctr.peek_nonce(u64::MAX).err(), Some(PqError::RekeyRequired));
+    }
+
+    #[test]
+    #[should_panic(expected = "KeccakSponge::absorb called after squeeze")]
+    fn test_sha3_absorb_after_squeeze_panics() {
+        let mut sp = sha3::Shake256::new();
+        sp.absorb(b"a");
+        let mut out = [0u8; 32];
+        sp.squeeze(&mut out);
+        sp.absorb(b"b");
     }
 }

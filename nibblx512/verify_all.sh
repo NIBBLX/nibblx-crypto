@@ -33,11 +33,11 @@ rm -f /tmp/test_ffi_v4_asan
 
 echo ""
 echo "[5/8] Cross-Architecture 0-Branch & 0-Call Disassembly Gate (6 symbols/arch: P16/P20/P32)"
-CARGO_PROFILE_RELEASE_LTO=off cargo build --release --features audit --lib
-python3 audit/disasm/check_zero_branches.py x86_64 target/release/libnibblx512.rlib
+RLIB_X86=$(CARGO_PROFILE_RELEASE_LTO=off cargo build --release --features audit --lib --message-format=json | python3 -c 'import sys,json; out=[f for ln in sys.stdin if ln.startswith("{") for m in [json.loads(ln)] if m.get("reason")=="compiler-artifact" and m.get("target",{}).get("name")=="nibblx512" for f in m.get("filenames",[]) if f.endswith(".rlib")]; print(out[-1])')
+python3 audit/disasm/check_zero_branches.py x86_64 "${RLIB_X86}"
 if rustup target list --installed | grep -q aarch64-unknown-linux-gnu; then
-  CARGO_PROFILE_RELEASE_LTO=off cargo build --release --features audit --target aarch64-unknown-linux-gnu --lib
-  python3 audit/disasm/check_zero_branches.py aarch64 target/aarch64-unknown-linux-gnu/release/libnibblx512.rlib
+  RLIB_ARM=$(CARGO_PROFILE_RELEASE_LTO=off cargo build --release --features audit --target aarch64-unknown-linux-gnu --lib --message-format=json | python3 -c 'import sys,json; out=[f for ln in sys.stdin if ln.startswith("{") for m in [json.loads(ln)] if m.get("reason")=="compiler-artifact" and m.get("target",{}).get("name")=="nibblx512" for f in m.get("filenames",[]) if f.endswith(".rlib")]; print(out[-1])')
+  python3 audit/disasm/check_zero_branches.py aarch64 "${RLIB_ARM}"
 else
   echo "  [SKIP] aarch64-unknown-linux-gnu target not installed"
 fi

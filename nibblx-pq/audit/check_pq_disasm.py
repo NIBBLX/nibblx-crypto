@@ -9,10 +9,12 @@ Disassembly Constant-Time & Division-Free Audit Gate for `nibblx-pq` (ML-KEM-102
   3. Whole-crate 0-division scan across EVERY instruction in `libnibblx_pq.rlib`.
 """
 
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 BRANCH_OR_DIV_X86 = re.compile(
     r"^\s*[0-9a-f]+:\s+(?:[0-9a-f]{2}\s+)+\s*(j[a-z]+|call|callq|div|idiv|divq|idivq)\b",
@@ -59,6 +61,50 @@ def find_objdump(arch: str):
     sys.exit("ERROR: llvm-objdump / objdump not found.")
 
 
+def extract_rlib_objects(rlib_path: str, tmpdir: str):
+    """Extract only `.o` ELF members from a Rust `.rlib` ar archive (skipping `lib.rmeta`)."""
+    data = open(rlib_path, "rb").read()
+    if not data.startswith(b"!<arch>\n"):
+        return [rlib_path]
+    pos = 8
+    long_names = b""
+    objs = []
+    idx = 0
+    while pos + 60 <= len(data):
+        hdr = data[pos : pos + 60]
+        pos += 60
+        raw_name = hdr[0:16].decode("latin1").rstrip()
+        size = int(hdr[48:58].decode("latin1").strip())
+        member = data[pos : pos + size]
+        pos += size + (size & 1)
+
+        if raw_name == "//":
+            long_names = member
+            continue
+        if raw_name in ("/", "/SYM64/", "__.SYMDEF", "__.SYMDEF SORTED"):
+            continue
+        if raw_name.startswith("/") and raw_name[1:].isdigit():
+            off = int(raw_name[1:])
+            end = long_names.find(b"/\n", off)
+            if end == -1:
+                end = long_names.find(b"\n", off)
+            name = long_names[off:end].decode("latin1") if end != -1 else f"obj_{idx}.o"
+        elif raw_name.startswith("#1/"):
+            nlen = int(raw_name[3:])
+            name = member[:nlen].decode("latin1").rstrip("\x00")
+            member = member[nlen:]
+        else:
+            name = raw_name.rstrip("/")
+
+        if name.endswith(".o") and member.startswith(b"\x7fELF"):
+            out_path = os.path.join(tmpdir, f"m{idx:03d}.o")
+            with open(out_path, "wb") as fp:
+                fp.write(member)
+            objs.append(out_path)
+            idx += 1
+    return objs
+
+
 def parse_functions(asm: str, insn_re):
     funcs = {}
     cur = None
@@ -78,7 +124,6 @@ def parse_functions(asm: str, insn_re):
 
 
 def find_symbol_body(funcs, target: str):
-    # Match exact symbol name or Rust demangled `target::h<hex>`
     exact_re = re.compile(rf"^{re.escape(target)}(?:::h[0-9a-f]+)?$")
     for name, body in funcs.items():
         if exact_re.match(name):
@@ -90,12 +135,22 @@ def main():
     if len(sys.argv) != 3 or sys.argv[1] not in ("x86_64", "aarch64"):
         sys.exit("Usage: check_pq_disasm.py <x86_64|aarch64> <rlib>")
     arch, binary = sys.argv[1], sys.argv[2]
+    if not os.path.exists(binary):
+        sys.exit(f"ERROR: binary not found: {binary}")
     tool = find_objdump(arch)
-    cmd = [tool, "-d", "-C"]
+    base_cmd = [tool, "-d", "-C"]
     if arch == "x86_64":
-        cmd += ["--x86-asm-syntax=intel"] if "llvm-objdump" in tool else ["-M", "intel"]
-    cmd.append(binary)
-    asm = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+        base_cmd += ["--x86-asm-syntax=intel"] if "llvm-objdump" in tool else ["-M", "intel"]
+
+    with tempfile.TemporaryDirectory(prefix="nibblx_pq_disasm_") as tmpdir:
+        targets = extract_rlib_objects(binary, tmpdir) if binary.endswith(".rlib") else [binary]
+        if not targets:
+            sys.exit(f"ERROR: no ELF .o members found inside {binary}")
+        proc = subprocess.run(base_cmd + targets, capture_output=True, text=True)
+        if proc.returncode != 0:
+            sys.stderr.write(proc.stderr)
+            sys.exit(f"ERROR: {tool} exited with {proc.returncode}")
+        asm = proc.stdout
 
     leaf_re = BRANCH_OR_DIV_X86 if arch == "x86_64" else BRANCH_OR_DIV_ARM
     div_re = DIV_ONLY_X86 if arch == "x86_64" else DIV_ONLY_ARM
@@ -142,7 +197,6 @@ def main():
         else:
             print(f"  [PASS] {matched}: 0 hardware divisions ({len(body)} insns)")
 
-    # Whole-crate zero-division scan across EVERY function in libnibblx_pq.rlib
     total_insns = 0
     total_funcs = 0
     crate_div_hits = []

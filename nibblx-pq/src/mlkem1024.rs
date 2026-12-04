@@ -5,7 +5,6 @@
 //! - Constant-time Fujisaki-Okamoto implicit rejection ($\text{FO}^\perp$).
 //! - RAII volatile/fenced zeroization on `DecapsulationKey`, `SharedSecret`, and stack secrets.
 
-use core::hint::black_box;
 use core::sync::atomic::{compiler_fence, Ordering};
 
 use nibblx512::ct_ops;
@@ -27,10 +26,14 @@ pub const SS_LEN: usize = 32;
 pub(crate) type Poly = [i16; N];
 pub(crate) type PolyVec = [Poly; K];
 
+#[allow(unsafe_code)]
 #[inline(never)]
 pub(crate) fn zeroize_poly(p: &mut Poly) {
     for c in p.iter_mut() {
-        *c = black_box(0i16);
+        // SAFETY: `c` is a valid, aligned, exclusively borrowed `&mut i16`.
+        unsafe {
+            core::ptr::write_volatile(c, 0i16);
+        }
     }
     compiler_fence(Ordering::SeqCst);
 }

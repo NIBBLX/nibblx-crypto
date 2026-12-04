@@ -122,12 +122,21 @@ impl SessionKeys {
     }
 }
 
-/// Stateful non-wrapping 192-bit record nonce counter (send & monotonic receive).
-/// Enforces `checked_add(1)` with an explicit `u64::MAX` ceiling (`PqError::RekeyRequired`)
-/// so `seq` can never wrap around to `0` and reuse `nonce(0)`.
+/// Stateful non-wrapping 192-bit record nonce counter with 128-bit RFC 6479 sliding
+/// anti-replay window.
+///
+/// - **Send side (`next_nonce`):** monotonically increments via `checked_add(1)` and returns
+///   `Err(PqError::RekeyRequired)` after `u64::MAX` (never wraps to `0`).
+/// - **Receive side (2-step):** call non-mutating `peek_nonce(seq)` BEFORE AEAD decryption,
+///   and call `commit_recv_seq(seq)` ONLY AFTER AEAD tag verification succeeds. This prevents
+///   unauthenticated forged `seq = u64::MAX` DoS attacks and supports out-of-order datagrams
+///   within a 128-packet sliding window.
 pub struct RecordNonceCounter {
     base_nonce: [u8; NONCE_LEN],
     next_seq: Option<u64>,
+    recv_max_seq: Option<u64>,
+    recv_window: u128,
+    recv_exhausted: bool,
 }
 
 impl RecordNonceCounter {
@@ -135,6 +144,9 @@ impl RecordNonceCounter {
         Self {
             base_nonce,
             next_seq: Some(0),
+            recv_max_seq: None,
+            recv_window: 0,
+            recv_exhausted: false,
         }
     }
 
@@ -142,6 +154,9 @@ impl RecordNonceCounter {
         Self {
             base_nonce,
             next_seq: Some(start_seq),
+            recv_max_seq: None,
+            recv_window: 0,
+            recv_exhausted: false,
         }
     }
 
@@ -153,15 +168,55 @@ impl RecordNonceCounter {
         Ok((seq, SessionKeys::record_nonce(&self.base_nonce, seq)))
     }
 
-    /// Monotonic receive-side verification: rejects replayed/out-of-order `seq < min_seq`
-    /// and returns `Err(PqError::RekeyRequired)` once `u64::MAX` has been consumed.
-    pub fn recv_nonce(&mut self, seq: u64) -> Result<[u8; NONCE_LEN], PqError> {
-        let min_seq = self.next_seq.ok_or(PqError::RekeyRequired)?;
-        if seq < min_seq {
-            return Err(PqError::PolicyViolation);
+    fn check_recv_window(&self, seq: u64) -> Result<(), PqError> {
+        if self.recv_exhausted {
+            return Err(PqError::RekeyRequired);
         }
-        self.next_seq = seq.checked_add(1);
+        if let Some(max_seq) = self.recv_max_seq {
+            if seq <= max_seq {
+                let diff = max_seq - seq;
+                if diff >= 128 || (self.recv_window & (1u128 << diff)) != 0 {
+                    return Err(PqError::PolicyViolation);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Non-mutating receive-side nonce lookup (Step 1: call BEFORE AEAD tag verification).
+    /// Validates `seq` against the 128-bit RFC 6479 sliding window without mutating state.
+    pub fn peek_nonce(&self, seq: u64) -> Result<[u8; NONCE_LEN], PqError> {
+        self.check_recv_window(seq)?;
         Ok(SessionKeys::record_nonce(&self.base_nonce, seq))
+    }
+
+    /// Commits an authenticated `seq` into the 128-bit RFC 6479 sliding anti-replay window
+    /// (Step 2: call ONLY AFTER AEAD decryption and tag verification succeed).
+    pub fn commit_recv_seq(&mut self, seq: u64) -> Result<(), PqError> {
+        self.check_recv_window(seq)?;
+        match self.recv_max_seq {
+            None => {
+                self.recv_max_seq = Some(seq);
+                self.recv_window = 1u128;
+            }
+            Some(max_seq) if seq > max_seq => {
+                let diff = seq - max_seq;
+                if diff >= 128 {
+                    self.recv_window = 1u128;
+                } else {
+                    self.recv_window = (self.recv_window << diff) | 1u128;
+                }
+                self.recv_max_seq = Some(seq);
+            }
+            Some(max_seq) => {
+                let diff = max_seq - seq;
+                self.recv_window |= 1u128 << diff;
+            }
+        }
+        if seq == u64::MAX {
+            self.recv_exhausted = true;
+        }
+        Ok(())
     }
 }
 
