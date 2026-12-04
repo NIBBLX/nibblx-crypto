@@ -1,5 +1,5 @@
 # NIBBLX Cryptographic Suite (`nibblx512` + `nibblx-pq`)
-[[https://zenodo.org/badge/DOI/10.5281/zenodo.24688864.svg]](https://doi.org/10.5281/zenodo.24688864)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24688864.svg)](https://doi.org/10.5281/zenodo.24688864)
 
 **Zero-Dependency, `#![no_std]` Post-Quantum Cryptography & High-Speed Sponge AEAD in Pure Rust.**
 
