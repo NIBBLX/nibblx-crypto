@@ -1,0 +1,20 @@
+name: NIBBLX-Crypto CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  rust-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify nibblx512 (Clippy + Release Tests)
+        working-directory: nibblx512
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test --release
+      - name: Verify nibblx-pq (Clippy + Release Tests)
+        working-directory: nibblx-pq
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test --release
